@@ -81,7 +81,7 @@ class MainActivity : Activity() {
         field("Groq API key (main)", "groqKey")
         field("Gemini API key (backup)", "geminiKey")
         field("Groq model", "groqModel", def = "llama-3.3-70b-versatile")
-        field("Gemini model", "geminiModel", def = "gemini-2.5-flash")
+        field("Gemini model", "geminiModel", def = "gemini-3.5-flash-lite")
 
         title("Rules")
         field("Block list: never reply to these (one name/username per line)", "blocked", 3)

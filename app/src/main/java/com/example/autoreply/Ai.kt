@@ -9,8 +9,8 @@ object Ai {
     private fun post(url: String, headers: Map<String, String>, body: String): String {
         val c = URL(url).openConnection() as HttpURLConnection
         c.requestMethod = "POST"
-        c.connectTimeout = 15000
-        c.readTimeout = 30000
+        c.connectTimeout = 8000
+        c.readTimeout = 20000
         c.doOutput = true
         c.setRequestProperty("Content-Type", "application/json")
         headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
@@ -18,7 +18,7 @@ object Ai {
         val code = c.responseCode
         val stream = if (code in 200..299) c.inputStream else c.errorStream
         val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
-        if (code !in 200..299) throw RuntimeException("HTTP $code")
+        if (code !in 200..299) throw RuntimeException("HTTP $code " + text.take(150).replace("\n", " "))
         return text
     }
 
@@ -44,12 +44,17 @@ object Ai {
                 .put("parts", JSONArray().put(JSONObject().put("text", user)))))
             .put("generationConfig", JSONObject()
                 .put("temperature", 0.8)
-                .put("maxOutputTokens", 300)
-                .put("thinkingConfig", JSONObject().put("thinkingBudget", 0)))
+                .put("maxOutputTokens", 500))
             .toString()
         val r = JSONObject(post("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent",
             mapOf("x-goog-api-key" to key), body))
-        return r.getJSONArray("candidates").getJSONObject(0)
-            .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+        val parts = r.getJSONArray("candidates").getJSONObject(0)
+            .getJSONObject("content").getJSONArray("parts")
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val part = parts.getJSONObject(i)
+            if (part.has("text") && !part.optBoolean("thought", false)) sb.append(part.getString("text"))
+        }
+        return sb.toString()
     }
 }

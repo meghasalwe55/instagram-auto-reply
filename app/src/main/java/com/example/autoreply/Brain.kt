@@ -8,6 +8,13 @@ object Brain {
         return t
     }
 
+    private fun tryTwice(s: Store, name: String, f: () -> String): String? {
+        for (i in 1..2) {
+            try { return clean(f()) } catch (e: Exception) { s.log("$name failed (try $i): ${e.message}") }
+        }
+        return null
+    }
+
     fun makeReply(s: Store, acct: Int, incoming: String): String {
         val about = s.get("a${acct}_about")
         val samples = s.get("a${acct}_samples")
@@ -29,12 +36,14 @@ $samples
 
         val g = s.get("groqKey").trim()
         val m = s.get("geminiKey").trim()
-        if (g.isNotEmpty()) try {
-            return clean(Ai.groq(g, s.get("groqModel", "llama-3.3-70b-versatile"), system, incoming))
-        } catch (e: Exception) { s.log("groq failed: ${e.message}") }
-        if (m.isNotEmpty()) try {
-            return clean(Ai.gemini(m, s.get("geminiModel", "gemini-2.5-flash"), system, incoming))
-        } catch (e: Exception) { s.log("gemini failed: ${e.message}") }
+        if (g.isNotEmpty()) {
+            val r = tryTwice(s, "groq") { Ai.groq(g, s.get("groqModel", "llama-3.3-70b-versatile"), system, incoming) }
+            if (r != null) return r
+        }
+        if (m.isNotEmpty()) {
+            val r = tryTwice(s, "gemini") { Ai.gemini(m, s.get("geminiModel", "gemini-3.5-flash-lite"), system, incoming) }
+            if (r != null) return r
+        }
 
         val backup = s.get("a${acct}_backup").lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (backup.isEmpty()) throw RuntimeException("no AI reply and no backup replies set")
