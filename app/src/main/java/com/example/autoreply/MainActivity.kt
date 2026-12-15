@@ -69,6 +69,13 @@ class MainActivity : Activity() {
         button("3. Turn off battery optimization") {
             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
+        button("4. Allow display over other apps") {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }
+        button("5. Turn on Accessibility (Auto Reply)") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        note("Steps 4 and 5 are used when Instagram shows no Reply button: the app opens the chat and types the reply. The phone must be unlocked and the screen on.")
 
         title("AI keys (free)")
         field("Groq API key (main)", "groqKey")

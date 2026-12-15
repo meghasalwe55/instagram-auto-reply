@@ -1,8 +1,12 @@
 package com.example.autoreply
 
+import android.app.ActivityOptions
+import android.app.KeyguardManager
 import android.app.Notification
+import android.app.PendingIntent
 import android.app.RemoteInput
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.service.notification.NotificationListenerService
@@ -11,6 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.random.Random
 
 class ReplyListener : NotificationListenerService() {
@@ -20,6 +25,7 @@ class ReplyListener : NotificationListenerService() {
     private val msgs = ConcurrentHashMap<String, MutableList<String>>()
     private val lastSeen = ConcurrentHashMap<String, String>()
     private val myReplies = ArrayDeque<String>()
+    private val uiLock = ReentrantLock()
     private lateinit var store: Store
 
     override fun onCreate() {
@@ -74,7 +80,10 @@ class ReplyListener : NotificationListenerService() {
         }
 
         val action = n.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true }
-        if (action == null) { store.log("skip: no reply button"); return }
+        val cIntent = n.contentIntent
+        if (action == null && cIntent == null) {
+            store.log("skip: no reply button and no way to open the chat"); return
+        }
 
         val m = msg.trim()
         if (m.isEmpty() || m.startsWith("You:")) return
@@ -118,30 +127,62 @@ class ReplyListener : NotificationListenerService() {
 
         val lock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "autoreply:wait")
-        lock.acquire((delay + 120) * 1000L)
+        lock.acquire((delay + 900) * 1000L)
 
+        schedule(key, acct, title, list, action, cIntent, delay.toLong(), 0, lock)
+        val how = if (action != null) "via Reply button" else "by opening the chat"
+        store.log("account $acct: will reply to '$title' in ${delay}s ($how)")
+    }
+
+    private fun schedule(
+        key: String, acct: Int, title: String, list: MutableList<String>,
+        action: Notification.Action?, cIntent: PendingIntent?,
+        delaySec: Long, attempt: Int, lock: PowerManager.WakeLock
+    ) {
         val f = pool.schedule({
+            var keepLock = false
             try {
                 pending.remove(key)
-                val incoming = synchronized(list) { list.joinToString("\n") }
-                msgs.remove(key)
-                send(acct, title, incoming, action)
+                if (action == null && !screenReady()) {
+                    if (attempt < 3) {
+                        store.log("phone locked or screen off, will retry in 2 min ('$title')")
+                        keepLock = true
+                        schedule(key, acct, title, list, null, cIntent, 120, attempt + 1, lock)
+                    } else {
+                        msgs.remove(key)
+                        store.log("gave up: phone stayed locked, needs your reply ('$title')")
+                    }
+                } else {
+                    val incoming = synchronized(list) { list.joinToString("\n") }
+                    msgs.remove(key)
+                    if (action != null) sendViaAction(acct, title, incoming, action)
+                    else sendViaScreen(acct, title, incoming, cIntent!!)
+                }
             } catch (e: Exception) {
                 store.log("error sending: ${e.message}")
             } finally {
-                if (lock.isHeld) lock.release()
+                if (!keepLock && lock.isHeld) lock.release()
             }
-        }, delay.toLong(), TimeUnit.SECONDS)
+        }, delaySec, TimeUnit.SECONDS)
         pending.put(key, f)?.cancel(false)
-        store.log("account $acct: will reply to '$title' in ${delay}s")
     }
 
-    private fun send(acct: Int, sender: String, incoming: String, action: Notification.Action) {
-        val reply = Brain.makeReply(store, acct, incoming)
+    private fun screenReady(): Boolean {
+        val pm = getSystemService(PowerManager::class.java)
+        val km = getSystemService(KeyguardManager::class.java)
+        return pm.isInteractive && !km.isKeyguardLocked
+    }
+
+    private fun remember(reply: String) {
         synchronized(myReplies) {
             myReplies.addLast(reply.trim())
             while (myReplies.size > 30) myReplies.removeFirst()
         }
+    }
+
+    private fun sendViaAction(acct: Int, sender: String, incoming: String, action: Notification.Action) {
+        val reply = Brain.makeReply(store, acct, incoming)
+        remember(reply)
         val ri = action.remoteInputs
         val b = Bundle()
         b.putCharSequence(ri[0].resultKey, reply)
@@ -149,5 +190,41 @@ class ReplyListener : NotificationListenerService() {
         RemoteInput.addResultsToIntent(ri, i, b)
         action.actionIntent.send(this, 0, i)
         store.log("sent to '$sender': $reply")
+    }
+
+    private fun sendViaScreen(acct: Int, sender: String, incoming: String, cIntent: PendingIntent) {
+        val svc = ReplyAccessibility.instance
+        if (svc == null) {
+            store.log("accessibility is off: turn on step 5 in the app, then message again")
+            return
+        }
+        if (!uiLock.tryLock(180, TimeUnit.SECONDS)) {
+            store.log("busy with another chat, skipped '$sender'")
+            return
+        }
+        try {
+            val reply = Brain.makeReply(store, acct, incoming)
+            remember(reply)
+            store.log("opening chat with '$sender'")
+            openChat(cIntent)
+            if (svc.typeAndSend(reply)) {
+                store.log("sent to '$sender' (typed in Instagram): $reply")
+            } else {
+                store.log("could not send to '$sender'; see the step above")
+            }
+            svc.goHome()
+        } finally {
+            uiLock.unlock()
+        }
+    }
+
+    private fun openChat(pi: PendingIntent) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            val o = ActivityOptions.makeBasic()
+            o.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+            pi.send(this, 0, null, null, null, null, o.toBundle())
+        } else {
+            pi.send()
+        }
     }
 }
