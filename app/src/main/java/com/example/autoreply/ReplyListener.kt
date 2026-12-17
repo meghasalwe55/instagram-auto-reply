@@ -51,6 +51,7 @@ class ReplyListener : NotificationListenerService() {
 
     private fun handle(sbn: StatusBarNotification) {
         if (sbn.packageName != IG) return
+        if (store.get("master", "1") != "1") return
         val n = sbn.notification
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val ex = n.extras
