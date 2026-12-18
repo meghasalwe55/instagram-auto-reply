@@ -1,6 +1,8 @@
 package com.example.autoreply
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.KeyguardManager
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -16,6 +18,7 @@ import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -24,6 +27,10 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.random.Random
 
 class MainActivity : Activity() {
     private val BG = 0xFFF5F6FA.toInt()
@@ -38,7 +45,7 @@ class MainActivity : Activity() {
     private val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
     private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
-    private val names = listOf("Home", "Accounts", "Rules", "AI", "Log")
+    private val names = listOf("Home", "Accounts", "Daily", "Rules", "AI", "Log")
     private lateinit var store: Store
     private val fields = LinkedHashMap<String, EditText>()
     private val checks = LinkedHashMap<String, Switch>()
@@ -46,6 +53,10 @@ class MainActivity : Activity() {
     private val chips = ArrayList<TextView>()
     private val statusRows = ArrayList<Pair<TextView, (() -> Boolean)?>>()
     private lateinit var logView: TextView
+    private var dmStatus: TextView? = null
+    private var poolStatus: TextView? = null
+    @Volatile private var dmStop = false
+    @Volatile private var dmRunning = false
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -59,6 +70,7 @@ class MainActivity : Activity() {
 
         tabs.add(buildHome())
         tabs.add(buildAccounts())
+        tabs.add(buildDaily())
         tabs.add(buildRules())
         tabs.add(buildAi())
         tabs.add(buildLog())
@@ -80,6 +92,7 @@ class MainActivity : Activity() {
         super.onResume()
         refreshStatus()
         refreshLog()
+        refreshDaily()
     }
 
     // ---------- small helpers ----------
@@ -228,7 +241,8 @@ class MainActivity : Activity() {
             }
         }
         if (i == 0) refreshStatus()
-        if (i == 4) refreshLog()
+        if (i == 2) refreshDaily()
+        if (i == 5) refreshLog()
     }
 
     private fun buildSaveBar(): View {
@@ -308,7 +322,7 @@ class MainActivity : Activity() {
         row(c, "5. Accessibility", "Types the reply when Instagram has no Reply button", { a11yOn() }) {
             launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
-        row(c, "6. AI key saved", "Add a Groq or Gemini key in the AI tab", { keyOk() }) { showTab(3) }
+        row(c, "6. AI key saved", "Add a Groq or Gemini key in the AI tab", { keyOk() }) { showTab(4) }
 
         val how = card()
         p.addView(how)
@@ -318,6 +332,7 @@ class MainActivity : Activity() {
             "2. The app waits a random time (set in Rules).\n" +
             "3. The AI writes a polite reply in your style.\n" +
             "4. The reply is sent for you. Calls are ignored.\n\n" +
+            "Daily tab: sends your opening message to up to 10 people you pick each day.\n\n" +
             "If Instagram shows no Reply button, keep the phone unlocked with the screen on.",
             13f, MUTED
         ).apply { setPadding(0, dp(8), 0, 0); setLineSpacing(0f, 1.15f) })
@@ -347,6 +362,225 @@ class MainActivity : Activity() {
             field(c, "Backup replies if AI fails (one per line)", "a${i}_backup", 4)
         }
         return p
+    }
+
+    // ---------- Daily messages ----------
+
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+
+    private fun screenReady(): Boolean {
+        val pm = getSystemService(PowerManager::class.java)
+        val km = getSystemService(KeyguardManager::class.java)
+        return pm.isInteractive && !km.isKeyguardLocked
+    }
+
+    private fun buildDaily(): LinearLayout {
+        val p = page()
+        val pc = card()
+        p.addView(pc)
+        pc.addView(tv("Your close friends list", 17f, TEXT, true))
+        pc.addView(tv("Import your followers file (followers.csv or usernames.txt) once. The app remembers who has been messaged.", 12f, MUTED))
+        val ps = tv("", 13f, MUTED).apply { setPadding(0, dp(12), 0, dp(4)) }
+        poolStatus = ps
+        pc.addView(ps)
+        pc.addView(outlineButton("Import file") { pickPool() },
+            LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(8) })
+
+        val c = card()
+        p.addView(c)
+        c.addView(tv("Daily messages", 17f, TEXT, true))
+        c.addView(tv("Type how many people today (1 to 10). The app fills in the usernames from your list. One opening message each. When they reply, the AI chats with them.", 12f, MUTED))
+        field(c, "How many people today? (1 to 10)", "dm_want", def = "5", number = true)
+        c.addView(outlineButton("Fill today's people") { pickNext() },
+            LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(10) })
+        field(c, "Today's people (filled automatically, you can still edit)", "dm_list", 6,
+            hintText = "rahul_123|Rahul\nneha.k|Neha")
+        field(c, "Your opening message (the file has usernames only, so write it without a name, or add |Name after a username)", "dm_msg", 5,
+            hintText = "Hi! I built a small app called ___ ... If you like, here is the link. No pressure at all 🙂")
+        field(c, "About my app (the AI uses only this when friends ask)", "app_info", 4,
+            hintText = "App name, what it does, price, link, how to install")
+        field(c, "Shortest gap between people (minutes)", "dm_gap_min", def = "2", number = true)
+        field(c, "Longest gap between people (minutes)", "dm_gap_max", def = "5", number = true)
+        val status = tv("", 13f, MUTED).apply { setPadding(0, dp(14), 0, dp(4)) }
+        dmStatus = status
+        c.addView(status)
+        c.addView(tv("The screen stays on while sending. Keep the phone unlocked and do not use it until it finishes.", 12f, WARN))
+        val b1 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(14), 0, 0) }
+        b1.addView(primaryButton("Send today's messages") { startDaily(10) }, LinearLayout.LayoutParams(MATCH, WRAP))
+        val b2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, 0) }
+        b2.addView(outlineButton("Test with first person") { startDaily(1) },
+            LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
+        b2.addView(outlineButton("Stop") { dmStop = true; toast("Stopping after the current person") },
+            LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
+        b2.addView(outlineButton("Clear list") {
+            fields["dm_list"]?.setText("")
+            store.put("dm_list", "")
+        })
+        b1.addView(b2)
+        c.addView(b1)
+        return p
+    }
+
+    private fun refreshPool() {
+        val lines = store.get("dm_pool").lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val done = store.get("dm_done").lines().map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        val left = lines.count { it !in done }
+        poolStatus?.text = if (lines.isEmpty()) "No file imported yet"
+            else "In your list: ${lines.size}  |  Not messaged yet: $left"
+    }
+
+    private fun pickPool() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        try { startActivityForResult(i, 1001) } catch (e: Exception) { toast("No file picker found") }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 1001 || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        try {
+            val text = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+            val lines = text.replace("\uFEFF", "").lines().filter { it.isNotBlank() }
+            if (lines.isEmpty()) { toast("The file is empty"); return }
+            val header = lines[0].split(",").map { it.trim().trim('"').lowercase() }
+            var col = header.indexOf("username")
+            val start = if (col >= 0) 1 else 0
+            if (col < 0) col = 0
+            val ok = Regex("^[A-Za-z0-9._]{1,30}$")
+            val seen = LinkedHashSet<String>()
+            for (k in start until lines.size) {
+                val parts = lines[k].split(",")
+                val u = parts.getOrNull(col)?.trim()?.trim('"')?.removePrefix("@")?.lowercase() ?: continue
+                if (ok.matches(u)) seen.add(u)
+            }
+            store.put("dm_pool", seen.joinToString("\n"))
+            toast("Imported ${seen.size} usernames")
+            refreshDaily()
+        } catch (e: Exception) {
+            toast("Could not read the file: ${e.message}")
+        }
+    }
+
+    private fun pickNext() {
+        val pool = store.get("dm_pool").lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (pool.isEmpty()) { toast("Import your followers file first"); return }
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        if (store.get("dm_day") != today) { store.put("dm_day", today); store.put("dm_count", "0") }
+        val room = 10 - (store.get("dm_count", "0").toIntOrNull() ?: 0)
+        if (room <= 0) { toast("Today's limit of 10 is already used"); return }
+        val want = (fields["dm_want"]?.text?.toString() ?: store.get("dm_want", "5")).trim().toIntOrNull() ?: 5
+        val n = minOf(want.coerceIn(1, 10), room)
+        val done = store.get("dm_done").lines().map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        val next = pool.filter { it !in done }.take(n)
+        if (next.isEmpty()) { toast("Everyone in the list has been messaged"); return }
+        val text = next.joinToString("\n")
+        fields["dm_list"]?.setText(text)
+        store.put("dm_list", text)
+        toast("Picked ${next.size}. Check the list, then tap Send")
+    }
+
+    private fun refreshDaily() {
+        refreshPool()
+        if (dmRunning) return
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val used = if (store.get("dm_day") == today) (store.get("dm_count", "0").toIntOrNull() ?: 0) else 0
+        val done = store.get("dm_done").lines().count { it.isNotBlank() }
+        dmStatus?.text = "Today: $used of 10 sent  |  Messaged so far: $done people"
+    }
+
+    private fun setStatus(t: String) = runOnUiThread { dmStatus?.text = t }
+
+    private fun startDaily(limit: Int) {
+        if (dmRunning) { toast("Already running"); return }
+        saveAll()
+        if (store.get("dm_list").isBlank()) pickNext()
+        val svc = ReplyAccessibility.instance
+        if (svc == null) { toast("Turn on Accessibility first (Home tab)"); return }
+        if (!overlayOk()) { toast("Allow Display over other apps first (Home tab)"); return }
+        val msg = store.get("dm_msg").trim()
+        if (msg.isEmpty()) { toast("Write your opening message first"); return }
+
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        if (store.get("dm_day") != today) { store.put("dm_day", today); store.put("dm_count", "0") }
+        val used = store.get("dm_count", "0").toIntOrNull() ?: 0
+        val room = 10 - used
+        if (room <= 0) { toast("Today's limit of 10 is used. Try again tomorrow."); return }
+
+        val done = store.get("dm_done").lines().map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        val people = store.get("dm_list").lines().map { it.trim() }.filter { it.isNotEmpty() }.map { l ->
+            val parts = l.split("|")
+            Pair(parts[0].trim().removePrefix("@").lowercase(), parts.getOrNull(1)?.trim() ?: "")
+        }.filter { it.first.isNotEmpty() && it.first !in done }.distinctBy { it.first }
+        if (people.isEmpty()) { toast("No new people in the list (already messaged ones are skipped)"); return }
+
+        val batch = people.take(minOf(limit, room))
+        val minG = store.get("dm_gap_min", "2").toIntOrNull() ?: 2
+        val maxG = maxOf(minG, store.get("dm_gap_max", "5").toIntOrNull() ?: 5)
+        AlertDialog.Builder(this)
+            .setTitle("Send now?")
+            .setMessage("This messages ${batch.size} person(s) one by one, with ${minG} to ${maxG} minutes between them. Keep the phone unlocked and do not use it until it finishes.")
+            .setPositiveButton("Send") { _, _ -> runDaily(batch, msg, minG, maxG) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun runDaily(batch: List<Pair<String, String>>, msg: String, minG: Int, maxG: Int) {
+        val svc = ReplyAccessibility.instance ?: return
+        dmRunning = true
+        dmStop = false
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val app = applicationContext
+        Thread {
+            var sent = 0
+            try {
+                for ((idx, person) in batch.withIndex()) {
+                    if (dmStop) break
+                    if (!screenReady()) { store.log("daily: phone locked or screen off, stopped"); break }
+                    val user = person.first
+                    val name = if (person.second.isNotEmpty()) person.second else user
+                    setStatus("Sending ${idx + 1} of ${batch.size}: $user")
+                    store.log("daily: opening chat with $user")
+                    val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://ig.me/m/$user"))
+                        .setPackage("com.instagram.android")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    app.startActivity(i)
+                    val text = if (person.second.isNotEmpty()) msg.replace("{name}", person.second)
+                        else msg.replace(" {name}", "").replace("{name}", "")
+                    val ok = svc.typeAndSend(text)
+                    if (ok) {
+                        sent++
+                        store.put("dm_done", (store.get("dm_done") + "\n" + user).trim())
+                        store.put("dm_count", ((store.get("dm_count", "0").toIntOrNull() ?: 0) + 1).toString())
+                        store.log("daily: sent to $user")
+                    } else {
+                        store.log("daily: failed for $user (see the step above)")
+                    }
+                    app.startActivity(Intent(app, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                    if (idx < batch.size - 1) {
+                        val gap = Random.nextInt(minG * 60, maxOf(minG * 60, maxG * 60) + 1)
+                        var w = 0
+                        while (w < gap && !dmStop) {
+                            Thread.sleep(1000)
+                            w++
+                            if (w % 5 == 0) setStatus("Sent $sent. Next person in ${gap - w}s")
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                store.log("daily error: ${e.message}")
+            } finally {
+                dmRunning = false
+                runOnUiThread {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    refreshDaily()
+                    toast("Daily messages finished: $sent sent")
+                }
+            }
+        }.start()
     }
 
     // ---------- Rules ----------

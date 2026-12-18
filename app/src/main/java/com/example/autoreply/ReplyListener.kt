@@ -100,6 +100,9 @@ class ReplyListener : NotificationListenerService() {
         val tl = title.trim().lowercase()
         val blocked = store.get("blocked").lines().map { it.trim().lowercase().removePrefix("@") }.filter { it.isNotEmpty() }
         if (blocked.any { tl.contains(it) }) { store.log("skip: '$title' is on block list"); return }
+        if (store.get("optout").lines().any { it.trim() == tl }) {
+            store.log("skip: '$title' said no earlier, left to you"); return
+        }
 
         val ml = m.lowercase()
         val kws = store.get("keywords", Store.DEFAULT_KW).split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
@@ -174,6 +177,13 @@ class ReplyListener : NotificationListenerService() {
         return pm.isInteractive && !km.isKeyguardLocked
     }
 
+    private fun saveHist(key: String, incoming: String, reply: String) {
+        val lines = store.get(key).lines().filter { it.isNotBlank() }.toMutableList()
+        lines.add("Them: " + incoming.replace("\n", " / "))
+        lines.add("Me: $reply")
+        store.put(key, lines.takeLast(12).joinToString("\n").takeLast(1800))
+    }
+
     private fun remember(reply: String) {
         synchronized(myReplies) {
             myReplies.addLast(reply.trim())
@@ -182,7 +192,9 @@ class ReplyListener : NotificationListenerService() {
     }
 
     private fun sendViaAction(acct: Int, sender: String, incoming: String, action: Notification.Action) {
-        val reply = Brain.makeReply(store, acct, incoming)
+        val hk = "hist_" + sender.trim().lowercase()
+        val reply = Brain.makeReply(store, acct, incoming, store.get(hk), sender.trim().lowercase())
+        saveHist(hk, incoming, reply)
         remember(reply)
         val ri = action.remoteInputs
         val b = Bundle()
@@ -204,7 +216,9 @@ class ReplyListener : NotificationListenerService() {
             return
         }
         try {
-            val reply = Brain.makeReply(store, acct, incoming)
+            val hk = "hist_" + sender.trim().lowercase()
+            val reply = Brain.makeReply(store, acct, incoming, store.get(hk), sender.trim().lowercase())
+            saveHist(hk, incoming, reply)
             remember(reply)
             store.log("opening chat with '$sender'")
             openChat(cIntent)
