@@ -85,7 +85,8 @@ class MainActivity : Activity() {
         root.addView(buildSaveBar())
 
         setContentView(root)
-        showTab(0)
+        showTab(store.get("last_tab", "0").toIntOrNull() ?: 0)
+        store.put("last_tab", "0")
     }
 
     override fun onResume() {
@@ -341,9 +342,30 @@ class MainActivity : Activity() {
 
     // ---------- Accounts ----------
 
+    private fun nAcct(): Int = (store.get("acct_n", "2").toIntOrNull() ?: 2).coerceIn(1, 10)
+    private fun selAcct(): Int = (store.get("dm_acct", "1").toIntOrNull() ?: 1).coerceIn(1, nAcct())
+
+    private fun poolOf(a: Int): List<String> {
+        var raw = store.get("dm_pool_$a")
+        if (raw.isEmpty() && a == 1) raw = store.get("dm_pool")
+        return raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    private fun whoSends(): String =
+        store.get("a${selAcct()}_user").trim().ifEmpty { "Account ${selAcct()}" }
+
+    private fun changeAccounts(newN: Int) {
+        if (newN < 1 || newN > 10) { toast("You can have 1 to 10 accounts"); return }
+        saveAll()
+        store.put("acct_n", newN.toString())
+        store.put("last_tab", "1")
+        recreate()
+    }
+
     private fun buildAccounts(): LinearLayout {
         val p = page()
-        for (i in 1..2) {
+        val n = nAcct()
+        for (i in 1..n) {
             val c = card()
             p.addView(c)
             val h = LinearLayout(this).apply {
@@ -361,6 +383,15 @@ class MainActivity : Activity() {
             field(c, "Sample replies (one per line)", "a${i}_samples", 8, hintText = "Namaste! Aap kaise hain? 🙂")
             field(c, "Backup replies if AI fails (one per line)", "a${i}_backup", 4)
         }
+        val c = card()
+        p.addView(c)
+        c.addView(tv("Add or remove accounts", 17f, TEXT, true))
+        c.addView(tv("You have $n account(s). Each one has its own notes, replies and followers file. Removing the last one keeps its notes in case you add it again.", 12f, MUTED))
+        val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(12), 0, 0) }
+        r.addView(outlineButton("Add account") { changeAccounts(n + 1) },
+            LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
+        if (n > 1) r.addView(outlineButton("Remove last") { changeAccounts(n - 1) })
+        c.addView(r)
         return p
     }
 
@@ -379,7 +410,29 @@ class MainActivity : Activity() {
         val pc = card()
         p.addView(pc)
         pc.addView(tv("Your close friends list", 17f, TEXT, true))
-        pc.addView(tv("Import your followers file (followers.csv or usernames.txt) once. The app remembers who has been messaged.", 12f, MUTED))
+        pc.addView(tv("Choose the sending account, then import that account's followers file once. The app remembers everyone who was messaged by any of your accounts, so nobody gets the opening message twice.", 12f, MUTED))
+        val selScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val selBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, 0) }
+        val selChips = ArrayList<TextView>()
+        fun paintSel() {
+            selChips.forEachIndexed { k, ch ->
+                val on = (k + 1) == selAcct()
+                ch.background = if (on) rounded(PRIMARY, 18) else rounded(Color.WHITE, 18, LINE)
+                ch.setTextColor(if (on) Color.WHITE else MUTED)
+            }
+        }
+        for (a in 1..nAcct()) {
+            val ch = tv("Account $a", 13f, MUTED, true).apply {
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                setOnClickListener { store.put("dm_acct", a.toString()); paintSel(); refreshPool() }
+            }
+            selChips.add(ch)
+            selBox.addView(ch, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
+        }
+        paintSel()
+        selScroll.addView(selBox)
+        pc.addView(selScroll)
+        pc.addView(tv("Before you tap Send, switch Instagram to the account you chose here.", 12f, WARN).apply { setPadding(0, dp(8), 0, 0) })
         val ps = tv("", 13f, MUTED).apply { setPadding(0, dp(12), 0, dp(4)) }
         poolStatus = ps
         pc.addView(ps)
@@ -422,7 +475,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshPool() {
-        val lines = store.get("dm_pool").lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val lines = poolOf(selAcct())
         val done = store.get("dm_done").lines().map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
         val left = lines.count { it !in done }
         poolStatus?.text = if (lines.isEmpty()) "No file imported yet"
@@ -456,8 +509,8 @@ class MainActivity : Activity() {
                 val u = parts.getOrNull(col)?.trim()?.trim('"')?.removePrefix("@")?.lowercase() ?: continue
                 if (ok.matches(u)) seen.add(u)
             }
-            store.put("dm_pool", seen.joinToString("\n"))
-            toast("Imported ${seen.size} usernames")
+            store.put("dm_pool_${selAcct()}", seen.joinToString("\n"))
+            toast("Imported ${seen.size} usernames for Account ${selAcct()}")
             refreshDaily()
         } catch (e: Exception) {
             toast("Could not read the file: ${e.message}")
@@ -465,8 +518,8 @@ class MainActivity : Activity() {
     }
 
     private fun pickNext() {
-        val pool = store.get("dm_pool").lines().map { it.trim() }.filter { it.isNotEmpty() }
-        if (pool.isEmpty()) { toast("Import your followers file first"); return }
+        val pool = poolOf(selAcct())
+        if (pool.isEmpty()) { toast("Import the followers file for Account ${selAcct()} first"); return }
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         if (store.get("dm_day") != today) { store.put("dm_day", today); store.put("dm_count", "0") }
         val room = 10 - (store.get("dm_count", "0").toIntOrNull() ?: 0)
@@ -521,7 +574,7 @@ class MainActivity : Activity() {
         val maxG = maxOf(minG, store.get("dm_gap_max", "5").toIntOrNull() ?: 5)
         AlertDialog.Builder(this)
             .setTitle("Send now?")
-            .setMessage("This messages ${batch.size} person(s) one by one, with ${minG} to ${maxG} minutes between them. Keep the phone unlocked and do not use it until it finishes.")
+            .setMessage("Make sure Instagram is switched to ${whoSends()} first. This messages ${batch.size} person(s) one by one, with ${minG} to ${maxG} minutes between them. Keep the phone unlocked and do not use it until it finishes.")
             .setPositiveButton("Send") { _, _ -> runDaily(batch, msg, minG, maxG) }
             .setNegativeButton("Cancel", null)
             .show()
@@ -554,7 +607,7 @@ class MainActivity : Activity() {
                         sent++
                         store.put("dm_done", (store.get("dm_done") + "\n" + user).trim())
                         store.put("dm_count", ((store.get("dm_count", "0").toIntOrNull() ?: 0) + 1).toString())
-                        store.log("daily: sent to $user")
+                        store.log("daily: sent to $user (from ${whoSends()})")
                     } else {
                         store.log("daily: failed for $user (see the step above)")
                     }

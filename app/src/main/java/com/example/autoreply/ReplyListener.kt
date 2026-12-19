@@ -109,13 +109,13 @@ class ReplyListener : NotificationListenerService() {
         val hit = kws.firstOrNull { ml.contains(it) }
         if (hit != null) { store.log("skip: message has '$hit' (needs your reply)"); return }
 
-        val on = (1..2).filter { store.get("a${it}_on", if (it == 1) "1" else "0") == "1" }
+        val on = (1..(store.get("acct_n", "2").toIntOrNull() ?: 2).coerceIn(1, 10)).filter { store.get("a${it}_on", if (it == 1) "1" else "0") == "1" }
         val named = on.filter {
             val u = store.get("a${it}_user").trim().lowercase().removePrefix("@")
             u.isNotEmpty() && all.contains(u)
         }
         val acct: Int? = when {
-            named.size == 1 -> named[0]
+            named.isNotEmpty() -> named.maxByOrNull { store.get("a${it}_user").trim().length } ?: named[0]
             named.isEmpty() && on.size == 1 && store.get("a${on[0]}_user").isBlank() -> on[0]
             else -> null
         }

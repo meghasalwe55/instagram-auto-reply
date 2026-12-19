@@ -59,7 +59,7 @@ object Brain {
         val samples = s.get("a${acct}_samples")
         val opener = s.get("dm_msg").trim()
         var extra = ""
-        if (opener.isNotEmpty()) extra += "\nCONTEXT: I recently sent some friends this opening message, so they may be replying to it: \"$opener\"\n"
+        if (opener.isNotEmpty()) extra += "\nCONTEXT: I recently sent my friends a polite note about my app, so some of them may reply to it. NEVER repeat, resend or paraphrase that note. If they only say hi, hello or how are you, reply with a short friendly greeting and a simple question, and do not mention the app. Talk about the app only if they ask about it or show interest.\n"
         if (opener.isNotEmpty()) {
             val appInfo = s.get("app_info").trim()
             extra += "\nABOUT MY APP (use only these facts; never invent features, prices or links): " +
