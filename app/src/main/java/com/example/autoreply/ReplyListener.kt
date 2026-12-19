@@ -129,6 +129,13 @@ class ReplyListener : NotificationListenerService() {
                 store.log("skip: chat time with '$title' is over, paused for $pauseH hours"); return
             }
             if (endedAt > 0) { store.put("end_$sk", ""); store.put("sess_$sk", "") }
+            val lastAct = store.get("last_$sk").toLongOrNull() ?: 0L
+            if (lastAct > 0 && now - lastAct > 15 * 60_000L) {
+                store.put("sess_$sk", "")
+                store.put("dur_$sk", "")
+                store.log("new chat with '$title' after a long break")
+            }
+            store.put("last_$sk", now.toString())
             val start = store.get("sess_$sk").toLongOrNull() ?: 0L
             if (start > 0) {
                 val dur = store.get("dur_$sk").toLongOrNull() ?: (chatMin * 60_000L)
