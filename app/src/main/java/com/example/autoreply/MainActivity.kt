@@ -382,6 +382,10 @@ class MainActivity : Activity() {
                 hintText = "Name, city, college. Example: I am a girl. Always speak politely using aap.")
             field(c, "Sample replies (one per line)", "a${i}_samples", 8, hintText = "Namaste! Aap kaise hain? 🙂")
             field(c, "Backup replies if AI fails (one per line)", "a${i}_backup", 4)
+            field(c, "Chat time per friend: shortest (minutes, 0 = no limit)", "a${i}_chat_min", def = "0", number = true)
+            field(c, "Chat time per friend: longest (minutes)", "a${i}_chat_max", def = "0", number = true)
+            field(c, "After the chat ends, pause auto-replies for (hours)", "a${i}_pause_h", def = "12", number = true)
+            c.addView(tv("Each friend's chat lasts a random time between the shortest and longest. While chatting, replies come in 5 to 30 seconds. When the time is up, the app simply stops replying (no message) and pauses for that friend.", 12f, MUTED).apply { setPadding(0, dp(8), 0, 0) })
         }
         val c = card()
         p.addView(c)

@@ -121,13 +121,37 @@ class ReplyListener : NotificationListenerService() {
         }
         if (acct == null) { store.log("skip: could not tell which account got this message"); return }
 
+        val chatMin = store.get("a${acct}_chat_min").trim().toIntOrNull() ?: 0
+        val sk = "${acct}_$tl"
+        var live = false
+        if (chatMin > 0) {
+            val now = System.currentTimeMillis()
+            val pauseH = store.get("a${acct}_pause_h", "12").toIntOrNull() ?: 12
+            val endedAt = store.get("end_$sk").toLongOrNull() ?: 0L
+            if (endedAt > 0 && now < endedAt + pauseH * 3600_000L) {
+                store.log("skip: chat time with '$title' is over, paused for $pauseH hours"); return
+            }
+            if (endedAt > 0) { store.put("end_$sk", ""); store.put("sess_$sk", "") }
+            val start = store.get("sess_$sk").toLongOrNull() ?: 0L
+            if (start > 0) {
+                val dur = store.get("dur_$sk").toLongOrNull() ?: (chatMin * 60_000L)
+                if (now > start + dur) {
+                    store.put("end_$sk", now.toString())
+                    store.put("sess_$sk", "")
+                    store.log("skip: chat time with '$title' is over, not replying (paused for $pauseH hours)")
+                    return
+                }
+                live = true
+            }
+        }
+
         val key = sbn.key
         val list = msgs.getOrPut(key) { mutableListOf() }
         synchronized(list) { list.add(m); while (list.size > 5) list.removeAt(0) }
 
         val minD = store.get("minDelay", "10").toIntOrNull() ?: 10
         val maxD = maxOf(minD, store.get("maxDelay", "600").toIntOrNull() ?: 600)
-        val delay = Random.nextInt(minD, maxD + 1)
+        val delay = if (live) Random.nextInt(5, 31) else Random.nextInt(minD, maxD + 1)
 
         val lock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "autoreply:wait")
@@ -177,6 +201,23 @@ class ReplyListener : NotificationListenerService() {
         return pm.isInteractive && !km.isKeyguardLocked
     }
 
+    private fun composeReply(acct: Int, sender: String, incoming: String): String {
+        val tl = sender.trim().lowercase()
+        val sk = "${acct}_$tl"
+        val hk = "hist_$tl"
+        val reply = Brain.makeReply(store, acct, incoming, store.get(hk), tl)
+        saveHist(hk, incoming, reply)
+        val mn = store.get("a${acct}_chat_min").trim().toIntOrNull() ?: 0
+        if (mn > 0 && store.get("sess_$sk").isEmpty()) {
+            val mx = maxOf(mn, store.get("a${acct}_chat_max").trim().toIntOrNull() ?: mn)
+            val minutes = Random.nextInt(mn, mx + 1)
+            store.put("sess_$sk", System.currentTimeMillis().toString())
+            store.put("dur_$sk", (minutes * 60_000L).toString())
+            store.log("chat with '$sender' will last about $minutes minutes")
+        }
+        return reply
+    }
+
     private fun saveHist(key: String, incoming: String, reply: String) {
         val lines = store.get(key).lines().filter { it.isNotBlank() }.toMutableList()
         lines.add("Them: " + incoming.replace("\n", " / "))
@@ -192,9 +233,7 @@ class ReplyListener : NotificationListenerService() {
     }
 
     private fun sendViaAction(acct: Int, sender: String, incoming: String, action: Notification.Action) {
-        val hk = "hist_" + sender.trim().lowercase()
-        val reply = Brain.makeReply(store, acct, incoming, store.get(hk), sender.trim().lowercase())
-        saveHist(hk, incoming, reply)
+        val reply = composeReply(acct, sender, incoming)
         remember(reply)
         val ri = action.remoteInputs
         val b = Bundle()
@@ -216,9 +255,7 @@ class ReplyListener : NotificationListenerService() {
             return
         }
         try {
-            val hk = "hist_" + sender.trim().lowercase()
-            val reply = Brain.makeReply(store, acct, incoming, store.get(hk), sender.trim().lowercase())
-            saveHist(hk, incoming, reply)
+            val reply = composeReply(acct, sender, incoming)
             remember(reply)
             store.log("opening chat with '$sender'")
             openChat(cIntent)
