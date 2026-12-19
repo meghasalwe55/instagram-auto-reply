@@ -23,3 +23,13 @@ class Store(ctx: Context) {
         const val DEFAULT_KW = "http,www.,upi,paisa,paise,money,rupee,₹,loan,otp,password,address,phone number,call me,where are you,kaha ho,kahan ho"
     }
 }
+
+/** True while the Daily tab is sending opening messages. */
+object Busy {
+    @Volatile var daily = false
+}
+
+/** Only one job at a time may type into Instagram. */
+object UiLock {
+    val lock = java.util.concurrent.locks.ReentrantLock(true)
+}

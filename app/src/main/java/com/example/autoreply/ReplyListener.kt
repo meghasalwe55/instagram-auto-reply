@@ -15,7 +15,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.locks.ReentrantLock
 import kotlin.random.Random
 
 class ReplyListener : NotificationListenerService() {
@@ -25,7 +24,6 @@ class ReplyListener : NotificationListenerService() {
     private val msgs = ConcurrentHashMap<String, MutableList<String>>()
     private val lastSeen = ConcurrentHashMap<String, String>()
     private val myReplies = ArrayDeque<String>()
-    private val uiLock = ReentrantLock()
     private lateinit var store: Store
 
     override fun onCreate() {
@@ -116,10 +114,9 @@ class ReplyListener : NotificationListenerService() {
         }
         val acct: Int? = when {
             named.isNotEmpty() -> named.maxByOrNull { store.get("a${it}_user").trim().length } ?: named[0]
-            named.isEmpty() && on.size == 1 && store.get("a${on[0]}_user").isBlank() -> on[0]
             else -> null
         }
-        if (acct == null) { store.log("skip: could not tell which account got this message"); return }
+        if (acct == null) { store.log("skip: this message is for an account that is not added, or is switched off"); return }
 
         val chatMin = store.get("a${acct}_chat_min").trim().toIntOrNull() ?: 0
         val sk = "${acct}_$tl"
@@ -151,7 +148,10 @@ class ReplyListener : NotificationListenerService() {
 
         val minD = store.get("minDelay", "10").toIntOrNull() ?: 10
         val maxD = maxOf(minD, store.get("maxDelay", "600").toIntOrNull() ?: 600)
-        val delay = if (live) Random.nextInt(5, 31) else Random.nextInt(minD, maxD + 1)
+        val fMin = (store.get("fastMin", "4").toIntOrNull() ?: 4).coerceAtLeast(1)
+        val fMax = maxOf(fMin, store.get("fastMax", "15").toIntOrNull() ?: 15)
+        val fast = live || Busy.daily
+        val delay = if (fast) Random.nextInt(fMin, fMax + 1) else Random.nextInt(minD, maxD + 1)
 
         val lock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "autoreply:wait")
@@ -250,7 +250,7 @@ class ReplyListener : NotificationListenerService() {
             store.log("accessibility is off: turn on step 5 in the app, then message again")
             return
         }
-        if (!uiLock.tryLock(180, TimeUnit.SECONDS)) {
+        if (!UiLock.lock.tryLock(180, TimeUnit.SECONDS)) {
             store.log("busy with another chat, skipped '$sender'")
             return
         }
@@ -264,9 +264,18 @@ class ReplyListener : NotificationListenerService() {
             } else {
                 store.log("could not send to '$sender'; see the step above")
             }
-            svc.goHome()
+            leaveChat(svc)
         } finally {
-            uiLock.unlock()
+            UiLock.lock.unlock()
+        }
+    }
+
+    private fun leaveChat(svc: ReplyAccessibility) {
+        if (Busy.daily) {
+            startActivity(Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        } else {
+            svc.goHome()
         }
     }
 

@@ -377,7 +377,7 @@ class MainActivity : Activity() {
             checks["a${i}_on"] = sw
             h.addView(sw)
             c.addView(h)
-            field(c, "Instagram username (as shown on the notification, no @)", "a${i}_user", hintText = "e.g. myaccount")
+            field(c, "Instagram username (required, as shown on the notification, no @)", "a${i}_user", hintText = "e.g. myaccount")
             field(c, "About me", "a${i}_about", 5,
                 hintText = "Name, city, college. Example: I am a girl. Always speak politely using aap.")
             field(c, "Sample replies (one per line)", "a${i}_samples", 8, hintText = "Namaste! Aap kaise hain? 🙂")
@@ -458,6 +458,15 @@ class MainActivity : Activity() {
             hintText = "App name, what it does, price, link, how to install")
         field(c, "Shortest gap between people (minutes)", "dm_gap_min", def = "2", number = true)
         field(c, "Longest gap between people (minutes)", "dm_gap_max", def = "5", number = true)
+        val asw = Switch(this).apply {
+            text = "Switch Instagram to the sending account automatically"
+            isChecked = store.get("auto_switch", "1") == "1"
+            setPadding(0, dp(14), 0, 0)
+        }
+        checks["auto_switch"] = asw
+        c.addView(asw)
+        c.addView(outlineButton("Test account switch") { testSwitch() },
+            LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(10) })
         val status = tv("", 13f, MUTED).apply { setPadding(0, dp(14), 0, dp(4)) }
         dmStatus = status
         c.addView(status)
@@ -476,6 +485,23 @@ class MainActivity : Activity() {
         b1.addView(b2)
         c.addView(b1)
         return p
+    }
+
+    private fun testSwitch() {
+        val svc = ReplyAccessibility.instance
+        if (svc == null) { toast("Turn on Accessibility first (Home tab)"); return }
+        saveAll()
+        val me = store.get("a${selAcct()}_user").trim()
+        if (me.isEmpty()) { toast("Type the username for Account ${selAcct()} in the Accounts tab first"); return }
+        toast("Testing the switch to @$me. Do not touch the phone.")
+        val app = applicationContext
+        Thread {
+            UiLock.lock.lock()
+            val ok = try { svc.switchTo(me) } catch (e: Exception) { store.log("switch error: ${e.message}"); false } finally { UiLock.lock.unlock() }
+            app.startActivity(Intent(app, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            runOnUiThread { toast(if (ok) "Switched to @$me" else "Could not switch. See the Log tab") }
+        }.start()
     }
 
     private fun refreshPool() {
@@ -578,7 +604,7 @@ class MainActivity : Activity() {
         val maxG = maxOf(minG, store.get("dm_gap_max", "5").toIntOrNull() ?: 5)
         AlertDialog.Builder(this)
             .setTitle("Send now?")
-            .setMessage("Make sure Instagram is switched to ${whoSends()} first. This messages ${batch.size} person(s) one by one, with ${minG} to ${maxG} minutes between them. Keep the phone unlocked and do not use it until it finishes.")
+            .setMessage((if (store.get("auto_switch", "1") == "1") "The app will switch Instagram to ${whoSends()} first. " else "Make sure Instagram is switched to ${whoSends()} first. ") + "This messages ${batch.size} person(s) one by one, with ${minG} to ${maxG} minutes between them. Keep the phone unlocked and do not use it until it finishes.")
             .setPositiveButton("Send") { _, _ -> runDaily(batch, msg, minG, maxG) }
             .setNegativeButton("Cancel", null)
             .show()
@@ -586,7 +612,10 @@ class MainActivity : Activity() {
 
     private fun runDaily(batch: List<Pair<String, String>>, msg: String, minG: Int, maxG: Int) {
         val svc = ReplyAccessibility.instance ?: return
+        val acctNo = selAcct()
+        val autoSwitch = store.get("auto_switch", "1") == "1"
         dmRunning = true
+        Busy.daily = true
         dmStop = false
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val app = applicationContext
@@ -599,6 +628,13 @@ class MainActivity : Activity() {
                     val user = person.first
                     val name = if (person.second.isNotEmpty()) person.second else user
                     setStatus("Sending ${idx + 1} of ${batch.size}: $user")
+                    UiLock.lock.lock()
+                    try {
+                    if (autoSwitch) {
+                        val me = store.get("a${acctNo}_user").trim()
+                        if (me.isEmpty()) { store.log("daily: type the username for Account $acctNo first, stopped"); break }
+                        if (!svc.switchTo(me)) { store.log("daily: could not switch to @$me, stopped"); break }
+                    }
                     store.log("daily: opening chat with $user")
                     val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://ig.me/m/$user"))
                         .setPackage("com.instagram.android")
@@ -617,6 +653,7 @@ class MainActivity : Activity() {
                     }
                     app.startActivity(Intent(app, MainActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                    } finally { UiLock.lock.unlock() }
                     if (idx < batch.size - 1) {
                         val gap = Random.nextInt(minG * 60, maxOf(minG * 60, maxG * 60) + 1)
                         var w = 0
@@ -631,6 +668,7 @@ class MainActivity : Activity() {
                 store.log("daily error: ${e.message}")
             } finally {
                 dmRunning = false
+                Busy.daily = false
                 runOnUiThread {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     refreshDaily()
@@ -655,6 +693,9 @@ class MainActivity : Activity() {
         b.addView(tv("Reply timing", 17f, TEXT, true))
         field(b, "Shortest wait (seconds)", "minDelay", def = "10", number = true)
         field(b, "Longest wait (seconds)", "maxDelay", def = "600", number = true)
+        b.addView(tv("Fast replies: used while a friend is chatting with you, and while the Daily tab is sending.", 12f, MUTED).apply { setPadding(0, dp(16), 0, 0) })
+        field(b, "Fast reply: shortest (seconds)", "fastMin", def = "4", number = true)
+        field(b, "Fast reply: longest (seconds)", "fastMax", def = "15", number = true)
         return p
     }
 
