@@ -39,7 +39,7 @@ class ReplyAccessibility : AccessibilityService() {
     }
 
     /** Waits for the Instagram chat, types the text and taps Send. Runs on a background thread. */
-    fun typeAndSend(text: String): Boolean {
+    fun typeAndSend(text: String, holdMs: Long = 0L): Boolean {
         var edit: AccessibilityNodeInfo? = null
         for (i in 1..15) {
             Thread.sleep(1000)
@@ -60,6 +60,7 @@ class ReplyAccessibility : AccessibilityService() {
             return false
         }
         store.log("typed the text")
+        if (holdMs > 0) Thread.sleep(holdMs)
 
         for (i in 1..6) {
             Thread.sleep(700)

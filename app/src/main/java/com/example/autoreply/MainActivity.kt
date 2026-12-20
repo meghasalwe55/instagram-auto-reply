@@ -9,6 +9,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
@@ -19,6 +21,10 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.AlphaAnimation
+import android.view.animation.Animation
+import android.view.animation.AnimationSet
+import android.view.animation.ScaleAnimation
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -55,6 +61,17 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private var dmStatus: TextView? = null
     private var poolStatus: TextView? = null
+    private var runDot: View? = null
+    private var runHalo: View? = null
+    private var runText: TextView? = null
+    private var pulsing = false
+    private val ui = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            refreshRunning()
+            ui.postDelayed(this, 3000)
+        }
+    }
     @Volatile private var dmStop = false
     @Volatile private var dmRunning = false
 
@@ -94,6 +111,14 @@ class MainActivity : Activity() {
         refreshStatus()
         refreshLog()
         refreshDaily()
+        ui.post(tick)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        ui.removeCallbacks(tick)
+        runHalo?.clearAnimation()
+        pulsing = false
     }
 
     // ---------- small helpers ----------
@@ -179,6 +204,77 @@ class MainActivity : Activity() {
         parent.addView(e, LinearLayout.LayoutParams(MATCH, WRAP))
     }
 
+    // ---------- running indicator ----------
+
+    private fun circle(color: Int): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(color)
+    }
+
+    private fun buildRunning(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            setPadding(0, dp(10), 0, 0)
+        }
+        val frame = FrameLayout(this).apply { clipChildren = false }
+        val halo = View(this).apply {
+            background = circle(0x8822C55E.toInt())
+            visibility = View.INVISIBLE
+        }
+        val dot = View(this).apply { background = circle(0xFF9CA3AF.toInt()) }
+        frame.addView(halo, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
+        frame.addView(dot, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
+        row.addView(frame, LinearLayout.LayoutParams(dp(28), dp(28)))
+        val t = tv("Checking...", 14f, Color.WHITE, true).apply { setPadding(dp(6), 0, 0, 0) }
+        row.addView(t)
+        runDot = dot
+        runHalo = halo
+        runText = t
+        return row
+    }
+
+    private fun startPulse(v: View) {
+        v.visibility = View.VISIBLE
+        val scale = ScaleAnimation(1f, 2f, 1f, 2f,
+            Animation.RELATIVE_TO_SELF, 0.5f, Animation.RELATIVE_TO_SELF, 0.5f).apply {
+            duration = 1400
+            repeatCount = Animation.INFINITE
+        }
+        val fade = AlphaAnimation(0.8f, 0f).apply {
+            duration = 1400
+            repeatCount = Animation.INFINITE
+        }
+        val set = AnimationSet(true)
+        set.addAnimation(scale)
+        set.addAnimation(fade)
+        v.startAnimation(set)
+    }
+
+    private fun refreshRunning() {
+        val dot = runDot ?: return
+        val halo = runHalo ?: return
+        val master = store.get("master", "1") == "1"
+        val green = 0xFF22C55E.toInt()
+        val amber = 0xFFF59E0B.toInt()
+        val red = 0xFFEF4444.toInt()
+        val color: Int
+        val label: String
+        val running: Boolean
+        when {
+            !listenerOn() -> { color = red; label = "Not running: turn on Notification access"; running = false }
+            !master -> { color = amber; label = "Paused: auto-reply is OFF"; running = false }
+            !ReplyListener.connected -> { color = amber; label = "Starting... please wait"; running = false }
+            Busy.daily -> { color = green; label = "Running: sending today's messages"; running = true }
+            else -> { color = green; label = "Running"; running = true }
+        }
+        dot.background = circle(color)
+        runText?.text = label
+        if (running && !pulsing) { startPulse(halo); pulsing = true }
+        if (!running && pulsing) { halo.clearAnimation(); halo.visibility = View.INVISIBLE; pulsing = false }
+    }
+
     // ---------- header and tabs ----------
 
     private fun buildHeader(): View {
@@ -193,6 +289,7 @@ class MainActivity : Activity() {
         }
         box.addView(tv("Auto Reply", 26f, Color.WHITE, true))
         box.addView(tv("Polite replies for your Instagram messages", 13f, 0xFFE9E3FF.toInt()))
+        box.addView(buildRunning())
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -337,6 +434,10 @@ class MainActivity : Activity() {
             "If Instagram shows no Reply button, keep the phone unlocked with the screen on.",
             13f, MUTED
         ).apply { setPadding(0, dp(8), 0, 0); setLineSpacing(0f, 1.15f) })
+        p.addView(tv("Created by Guruling Gaidhankar (9822268544)", 12f, MUTED).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(24), 0, 0)
+        }, LinearLayout.LayoutParams(MATCH, WRAP))
         return p
     }
 
@@ -696,6 +797,11 @@ class MainActivity : Activity() {
         b.addView(tv("Fast replies: used while a friend is chatting with you, and while the Daily tab is sending.", 12f, MUTED).apply { setPadding(0, dp(16), 0, 0) })
         field(b, "Fast reply: shortest (seconds)", "fastMin", def = "4", number = true)
         field(b, "Fast reply: longest (seconds)", "fastMax", def = "15", number = true)
+        b.addView(tv("When the AI splits a reply into 2 or 3 messages, it waits this long between them.", 12f, MUTED).apply { setPadding(0, dp(16), 0, 0) })
+        field(b, "Gap between split messages: shortest (seconds)", "splitMin", def = "2", number = true)
+        field(b, "Gap between split messages: longest (seconds)", "splitMax", def = "6", number = true)
+        field(b, "Typing speed: milliseconds per character (a longer message stays longer in the box)", "typeMs", def = "120", number = true)
+        b.addView(tv("Example: 120 means a 50-letter message shows \"typing...\" for about 6 seconds before it is sent. Maximum 15 seconds.", 12f, MUTED).apply { setPadding(0, dp(8), 0, 0) })
         return p
     }
 

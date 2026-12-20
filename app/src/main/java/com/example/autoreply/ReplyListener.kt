@@ -31,8 +31,17 @@ class ReplyListener : NotificationListenerService() {
         store = Store(this)
     }
 
+    companion object {
+        @Volatile var connected = false
+    }
+
     override fun onListenerConnected() {
+        connected = true
         store.log("listener connected")
+    }
+
+    override fun onListenerDisconnected() {
+        connected = false
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -213,7 +222,7 @@ class ReplyListener : NotificationListenerService() {
         val sk = "${acct}_$tl"
         val hk = "hist_$tl"
         val reply = Brain.makeReply(store, acct, incoming, store.get(hk), tl)
-        saveHist(hk, incoming, reply)
+        saveHist(hk, incoming, reply.replace("|||", " / "))
         val mn = store.get("a${acct}_chat_min").trim().toIntOrNull() ?: 0
         if (mn > 0 && store.get("sess_$sk").isEmpty()) {
             val mx = maxOf(mn, store.get("a${acct}_chat_max").trim().toIntOrNull() ?: mn)
@@ -240,7 +249,7 @@ class ReplyListener : NotificationListenerService() {
     }
 
     private fun sendViaAction(acct: Int, sender: String, incoming: String, action: Notification.Action) {
-        val reply = composeReply(acct, sender, incoming)
+        val reply = composeReply(acct, sender, incoming).replace("|||", " ")
         remember(reply)
         val ri = action.remoteInputs
         val b = Bundle()
@@ -263,14 +272,21 @@ class ReplyListener : NotificationListenerService() {
         }
         try {
             val reply = composeReply(acct, sender, incoming)
-            remember(reply)
+            val parts = reply.split("|||").map { it.trim() }.filter { it.isNotEmpty() }.take(3)
+            parts.forEach { remember(it) }
             store.log("opening chat with '$sender'")
             openChat(cIntent)
-            if (svc.typeAndSend(reply)) {
-                store.log("sent to '$sender' (typed in Instagram): $reply")
-            } else {
-                store.log("could not send to '$sender'; see the step above")
+            val gMin = (store.get("splitMin", "2").toIntOrNull() ?: 2).coerceAtLeast(1)
+            val gMax = maxOf(gMin, store.get("splitMax", "6").toIntOrNull() ?: 6)
+            var allOk = true
+            for ((k, part) in parts.withIndex()) {
+                if (k > 0) Thread.sleep(Random.nextInt(gMin, gMax + 1) * 1000L)
+                val speed = (store.get("typeMs", "120").toLongOrNull() ?: 120L).coerceIn(20L, 600L)
+                val hold = minOf(15000L, maxOf(800L, part.length * speed))
+                if (!svc.typeAndSend(part, hold)) { allOk = false; break }
             }
+            if (allOk) store.log("sent to '$sender' (typed in Instagram): " + parts.joinToString(" | "))
+            else store.log("could not send to '$sender'; see the step above")
             leaveChat(svc)
         } finally {
             UiLock.lock.unlock()
